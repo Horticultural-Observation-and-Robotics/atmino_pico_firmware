@@ -20,7 +20,8 @@ set(PICO_BOARD pico2_w CACHE STRING "Board type")
 # Pull in Raspberry Pi Pico SDK (must be before project)
 include(pico_sdk_import.cmake)
 
-project(atmino C CXX ASM)
+# The firmware's version: printed at boot, stored in the .uf2 (picotool info), see CHANGES.md
+project(atmino VERSION 1.0.0 LANGUAGES C CXX ASM)
 
 # Initialise the Raspberry Pi Pico SDK
 pico_sdk_init()
@@ -37,13 +38,14 @@ add_executable(${PROJECT_NAME}
 )
 
 pico_set_program_name(${PROJECT_NAME} "Atmino")
-pico_set_program_version(${PROJECT_NAME} "0.2.0")
+pico_set_program_version(${PROJECT_NAME} "${PROJECT_VERSION}")
 
 # stdio over USB, not UART
 pico_enable_stdio_uart(${PROJECT_NAME} 0)
 pico_enable_stdio_usb(${PROJECT_NAME} 1)
 
 target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra)
+target_compile_definitions(${PROJECT_NAME} PRIVATE FIRMWARE_VERSION="${PROJECT_VERSION}")
 
 target_link_libraries(${PROJECT_NAME}
     pico_stdlib

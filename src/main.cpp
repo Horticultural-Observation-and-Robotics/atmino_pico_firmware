@@ -4,10 +4,14 @@
 //   pico_captive_connect v0.2.0    Wi-Fi setup portal + MQTT
 //   pico_common_sensors_lib v0.2.0 sensor drivers
 //
-// Publishes a JSON object to MQTT_TOPIC every PUBLISH_PERIOD_MS, e.g.
+// Publishes a JSON object to atmino/<node>/sensor_out every PUBLISH_PERIOD_MS, e.g.
 //   {"co2_ppm": 612.00, "humidity_pct": 48.21, "par": 812.40, "temperature_c": 21.37}
 // A failed or disconnected sensor shows up as null.
+//
+// <node> is this device's hostname (set on its configuration page; default pico-xxxxxx), so
+// several atminos can share one broker and the receiver can tell them apart.
 
+#include <cctype>
 #include <cstdio>
 #include <string>
 
@@ -17,6 +21,11 @@
 
 #include "pico_captive_connect.h"
 #include "pico_common_sensors.h"
+
+// Set by CMakeLists.txt from project(... VERSION ...); see CHANGES.md.
+#ifndef FIRMWARE_VERSION
+#define FIRMWARE_VERSION "unknown"
+#endif
 
 // ---- Pins -------------------------------------------------------------------
 constexpr uint I2C0_SDA_PIN = 4;     // SHT35
@@ -35,7 +44,19 @@ constexpr uint32_t PUBLISH_RETRY_MS = 5000;     // after a failed publish
 constexpr uint32_t CONSOLE_PERIOD_MS = 1000;
 constexpr uint32_t WATCHDOG_MS = 8000;          // ~8.3 s is the RP2040 maximum, ~16.7 s on RP2350
 
-#define MQTT_TOPIC "atmino/sensor_out"
+// ---- MQTT -------------------------------------------------------------------------
+#define MQTT_TOPIC_PREFIX "atmino"
+
+// The hostname as a single MQTT topic level: anything but letters, digits, '-', '_' and '.'
+// (e.g. '/', '+', '#', spaces) becomes '_'.
+static std::string topic_level(const char *name) {
+    std::string out;
+    for (const char *p = name; *p; ++p) {
+        const unsigned char c = (unsigned char)*p;
+        out += (std::isalnum(c) || c == '-' || c == '_' || c == '.') ? (char)c : '_';
+    }
+    return out.empty() ? std::string("unnamed") : out;
+}
 
 int main() {
     stdio_init_all();
@@ -43,8 +64,8 @@ int main() {
 
     printf(watchdog_caused_reboot() ? "[BOOT] Rebooted by watchdog\n"
                                     : "[BOOT] Normal boot or manual reset\n");
-    printf("[BOOT] pico_common_sensors v%s, pico_captive_connect v%s\n",
-           PICO_COMMON_SENSORS_VERSION_STRING, PICO_CAPTIVE_CONNECT_VERSION_STRING);
+    printf("[BOOT] atmino firmware v%s (pico_common_sensors v%s, pico_captive_connect v%s)\n",
+           FIRMWARE_VERSION, PICO_COMMON_SENSORS_VERSION_STRING, PICO_CAPTIVE_CONNECT_VERSION_STRING);
 
     // Buses. The K30 supports at most 100 kHz.
     i2c_init(i2c0, 100 * 1000);
@@ -64,6 +85,12 @@ int main() {
 
     // Networking: returns immediately; joining Wi-Fi and MQTT happen in net_task().
     net_init();
+
+    // The hostname is known once net_init() has loaded the settings. Changing it on the
+    // configuration page reboots the Pico, so building the topic once here is enough.
+    const std::string node = topic_level(net_hostname());
+    const std::string sensor_topic = std::string(MQTT_TOPIC_PREFIX "/") + node + "/sensor_out";
+    printf("[APP] Node '%s': publishing on %s\n", node.c_str(), sensor_topic.c_str());
 
     watchdog_enable(WATCHDOG_MS, true);
 
@@ -86,7 +113,7 @@ int main() {
 
         if (!all.empty() && mqtt_is_connected() && time_reached(next_pub)) {
             const std::string payload = make_json_payload(all);
-            if (publish_mqtt(MQTT_TOPIC, payload.c_str(), payload.size())) {
+            if (publish_mqtt(sensor_topic.c_str(), payload.c_str(), payload.size())) {
                 next_pub = make_timeout_time_ms(PUBLISH_PERIOD_MS);
             } else {
                 printf("[APP] Publish failed, backing off\n");

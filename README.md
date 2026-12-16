@@ -5,6 +5,9 @@ Firmware for the atmino controller within our HORTIS Platform (Horticulture Obse
 It reads the environment sensors and publishes them over MQTT. Wi-Fi and the MQTT broker are configured
 from a phone or browser; nothing is hard-coded.
 
+**Version 1.0.0**: see [CHANGES.md](CHANGES.md) for what changed. The USB console prints the version at
+start-up (`[BOOT] atmino firmware v1.0.0 ...`), and `picotool info build/atmino.uf2` shows it for a build.
+
 Built on:
 
 | Library | Version | Purpose |
@@ -47,6 +50,21 @@ If you already have the Pico SDK installed, `export PICO_SDK_PATH=/path/to/pico-
 > newest on the libraries' main branch, so two builds of the same firmware commit can end up with
 > different library code. Without it, you get exactly the library versions this firmware was tested with.
 
+### Releasing a new version
+
+The version is set in one place, `project(atmino VERSION x.y.z ...)` in `CMakeLists.txt`; the
+firmware and the `.uf2` take it from there. Use [semantic versioning](https://semver.org/): the
+major number changes when something that talks to the node has to change too (MQTT topics,
+payload keys, commands), the minor number for new features, the patch number for fixes.
+
+1. Change the version in `CMakeLists.txt` and add a section to `CHANGES.md`.
+2. Commit, then tag and push:
+   ```bash
+   git commit -am "Release vX.Y.Z"
+   git tag -a vX.Y.Z -m "vX.Y.Z"
+   git push && git push --tags
+   ```
+
 ### Updating the libraries
 
 ```bash
@@ -63,12 +81,29 @@ git add lib && git commit -m "Update libraries to v0.2.0"
 2. Join it from a phone or laptop and open http://192.168.4.1/. Enter your Wi-Fi details.
 3. The Pico reboots and joins your network. Find its IP in your router (hostname `pico-XXXXXX`)
    and open `http://<ip>/` to set the MQTT broker's IP address and port.
+4. On the same page, give the node a **hostname** that says where it is, e.g. `atmino-room1`. It
+   names the node in its MQTT topic (below), in your router and on the broker, so every node needs
+   a different one. Left empty, it stays `pico-XXXXXX` (unique, but hard to recognise).
 
 ---
 
 ## MQTT output
 
-Topic: `atmino/sensor_out`, published every second.
+Topic: `atmino/<hostname>/sensor_out`, published every second, e.g. `atmino/atmino-room1/sensor_out`.
+The hostname is the one set on the configuration page. Characters other than letters, digits,
+`-`, `_` and `.` are replaced with `_` in the topic. The USB console prints the topic at start-up:
+
+```
+[APP] Node 'atmino-room1': publishing on atmino/atmino-room1/sensor_out
+```
+
+Subscribe to all atminos with `atmino/+/sensor_out`:
+
+```bash
+mosquitto_sub -h <broker-ip> -t 'atmino/+/sensor_out' -v
+```
+
+> Earlier versions published on `atmino/sensor_out`, without the hostname. HORTIS accepts both.
 
 ```json
 {"co2_ppm": 612.00, "humidity_pct": 48.21, "par": 812.40, "temperature_c": 21.37}
