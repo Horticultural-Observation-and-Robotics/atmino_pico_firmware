@@ -5,8 +5,10 @@ Firmware for the atmino controller within our HORTIS Platform (Horticulture Obse
 It reads the environment sensors and publishes them over MQTT. Wi-Fi and the MQTT broker are configured
 from a phone or browser; nothing is hard-coded.
 
-**Version 1.0.0**: see [CHANGES.md](CHANGES.md) for what changed. The USB console prints the version at
-start-up (`[BOOT] atmino firmware v1.0.0 ...`), and `picotool info build/atmino.uf2` shows it for a build.
+**Download** the latest version from [Releases](https://github.com/Horticultural-Observation-and-Robotics/atmino_pico_firmware/releases/latest) (see
+[Installing the firmware](#installing-the-firmware)); [CHANGES.md](CHANGES.md) lists what changed in each version. The USB
+console prints the version at start-up (`[BOOT] atmino firmware v1.0.1 ...`), and `picotool info build/atmino.uf2` shows it for
+a build.
 
 Built on:
 
@@ -29,49 +31,66 @@ The K30 draws 300+ mA peaks while sampling, so power it from a supply that can d
 
 ---
 
-## Build and installation
+## Installing the firmware
+
+### From a release (no tools needed)
+
+1. Open the [latest release](https://github.com/Horticultural-Observation-and-Robotics/atmino_pico_firmware/releases/latest) and download the `.uf2` file for your board:
+
+   | Board | File |
+   |---|---|
+   | Raspberry Pi Pico 2 W | `atmino-<version>-pico2_w.uf2` |
+   | Raspberry Pi Pico W | `atmino-<version>-pico_w.uf2` |
+
+   The two aren't interchangeable: a file built for the other board won't run.
+   (The `.elf` files are the same builds with debugging information, for a debug probe.)
+2. Hold the **BOOTSEL** button while plugging the Pico into USB. It appears as a USB drive named
+   **RP2350** (Pico 2 W) or **RPI-RP2** (Pico W).
+3. Copy the `.uf2` file onto that drive. The Pico restarts with the new firmware by itself.
+
+Updating works the same way. The Wi-Fi, MQTT and hostname settings are kept: they live in the
+last 64 KB of flash, outside the firmware. Read [CHANGES.md](CHANGES.md) first: a new **major**
+version (2.0.0) means something that talks to the node, like HORTIS, may need updating too.
+
+To check the version, open the USB serial console (`screen /dev/ttyACM0`, PuTTY, Thonny, or the
+Arduino serial monitor) and reset the Pico: it prints `[BOOT] atmino firmware v1.0.1 ...`.
+To check a download, compare it with the release's `SHA256SUMS`:
+`sha256sum -c SHA256SUMS --ignore-missing`.
+
+Then continue with the first-time setup below (Wi-Fi, broker and hostname).
+
+### Building from source
+
+You need the ARM compiler, CMake and git. On Ubuntu or Raspberry Pi OS:
 
 ```bash
-git clone git@github.com:Controlled-Hydroponics-Imaging-Platform/atmino_pico_firmware.git
-cd atmino_pico_firmware
-git submodule update --init --recursive
-
-mkdir build && cd build
-cmake ..                    # Pico 2 W by default; use cmake -DPICO_BOARD=pico_w .. for a Pico W
-make -j$(nproc)
+sudo apt install gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib cmake ninja-build git
 ```
 
-Then hold BOOTSEL while plugging in the Pico and copy `build/atmino.uf2` to it.
+```bash
+git clone https://github.com/Horticultural-Observation-and-Robotics/atmino_pico_firmware.git
+cd atmino_pico_firmware
+# the libraries' addresses in .gitmodules are SSH (git@github.com:...); this fetches them over HTTPS
+# instead, so no GitHub SSH key is needed
+git -c url."https://github.com/".insteadOf=git@github.com: submodule update --init --recursive
 
-If you already have the Pico SDK installed, `export PICO_SDK_PATH=/path/to/pico-sdk` before running
-`cmake` to use it instead of downloading a fresh copy.
+export PICO_SDK_FETCH_FROM_GIT_TAG=2.3.1   # the Pico SDK release the official builds use
+cmake -S . -B build -G Ninja               # Pico 2 W; add -DPICO_BOARD=pico_w for a Pico W
+cmake --build build
+```
+
+The result is `build/atmino.uf2`; flash it as above. The first build downloads the Pico SDK and
+builds picotool, which takes a few minutes. If you already have the Pico SDK,
+`export PICO_SDK_PATH=/path/to/pico-sdk` before `cmake` to use it instead. Use a separate build
+folder per board (`-B build-pico_w`), since CMake remembers the board of a folder.
 
 > **Note:** use `git submodule update --init --recursive` **without** `--remote`. `--remote` pulls whatever is
 > newest on the libraries' main branch, so two builds of the same firmware commit can end up with
 > different library code. Without it, you get exactly the library versions this firmware was tested with.
 
-### Releasing a new version
+### For maintainers
 
-The version is set in one place, `project(atmino VERSION x.y.z ...)` in `CMakeLists.txt`; the
-firmware and the `.uf2` take it from there. Use [semantic versioning](https://semver.org/): the
-major number changes when something that talks to the node has to change too (MQTT topics,
-payload keys, commands), the minor number for new features, the patch number for fixes.
-
-1. Change the version in `CMakeLists.txt` and add a section to `CHANGES.md`.
-2. Commit, then tag and push:
-   ```bash
-   git commit -am "Release vX.Y.Z"
-   git tag -a vX.Y.Z -m "vX.Y.Z"
-   git push && git push --tags
-   ```
-
-### Updating the libraries
-
-```bash
-cd lib/pico_captive_connect && git fetch --tags && git checkout v0.2.0 && cd ../..
-cd lib/pico_common_sensors_lib && git fetch --tags && git checkout v0.2.0 && cd ../..
-git add lib && git commit -m "Update libraries to v0.2.0"
-```
+Releasing a new version and updating the libraries: see [RELEASING.md](RELEASING.md).
 
 ---
 

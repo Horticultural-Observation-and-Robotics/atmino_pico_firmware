@@ -1,0 +1,197 @@
+# Builds the firmware for every supported board on each push and pull request, and publishes a
+# GitHub release with the .uf2 files when a version tag (v1.2.3) is pushed.
+#
+# Releasing: set the version in CMakeLists.txt (project(... VERSION x.y.z ...)), add a
+# "## x.y.z" section to CHANGES.md, commit, then:
+#     git tag -a vx.y.z -m "vx.y.z" && git push && git push --tags
+# A tag with a suffix (v1.1.0-rc1) makes a pre-release of version 1.1.0.
+#
+# To publish a tag that already existed before this workflow (or to publish one again), run the
+# workflow by hand (Actions → Build and release → Run workflow) and enter the tag.
+
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build and publish, e.g. v1.0.0 (empty: only build the branch)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  FIRMWARE: atmino                # the CMake project name: build/atmino.uf2
+  TITLE: "Atmino firmware"
+  PICO_SDK_VERSION: "2.3.1"       # a fixed SDK release, so every build of a tag is the same
+  # the tag being released: a pushed tag, or the one entered when run by hand; empty otherwise
+  RELEASE_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.board }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: pico2_w
+            label: Raspberry Pi Pico 2 W
+          - board: pico_w
+            label: Raspberry Pi Pico W
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Fetch the libraries (git submodules)
+        # .gitmodules uses SSH addresses (git@github.com:...), which need a key; the libraries are
+        # public, so fetch them over HTTPS instead.
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init --recursive
+          git submodule status
+
+      - name: Read the version
+        id: version
+        run: |
+          version=$(sed -nE 's/^project\([A-Za-z0-9_]+ VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' CMakeLists.txt)
+          if [ -z "$version" ]; then
+            echo "::error file=CMakeLists.txt::no version: write project($FIRMWARE VERSION x.y.z LANGUAGES C CXX ASM)"
+            exit 1
+          fi
+          if [ -n "$RELEASE_TAG" ]; then
+            case "$RELEASE_TAG" in
+              v[0-9]*) ;;
+              *) echo "::error::release tags look like v1.2.3, not $RELEASE_TAG"; exit 1 ;;
+            esac
+            tag_version=${RELEASE_TAG#v}
+            if [ "${tag_version%%-*}" != "$version" ]; then
+              echo "::error file=CMakeLists.txt::tag $RELEASE_TAG doesn't match the version in CMakeLists.txt ($version)"
+              exit 1
+            fi
+            version=$tag_version        # keeps a suffix such as -rc1 in the file names
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version $version"
+
+      - name: Install the compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-arm-none-eabi libnewlib-arm-none-eabi \
+            libstdc++-arm-none-eabi-newlib ninja-build libusb-1.0-0-dev pkg-config
+          arm-none-eabi-gcc --version | head -n 1
+
+      - name: Fetch the Pico SDK ${{ env.PICO_SDK_VERSION }}
+        run: |
+          git clone --quiet --depth 1 --branch "$PICO_SDK_VERSION" https://github.com/raspberrypi/pico-sdk.git "$RUNNER_TEMP/pico-sdk"
+          git -C "$RUNNER_TEMP/pico-sdk" submodule update --init --depth 1 --quiet
+          echo "PICO_SDK_PATH=$RUNNER_TEMP/pico-sdk" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DPICO_BOARD=${{ matrix.board }} -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+
+      - name: Name and check the files
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          BOARD: ${{ matrix.board }}
+        run: |
+          mkdir dist
+          base="$FIRMWARE-$VERSION-$BOARD"
+          cp "build/$FIRMWARE.uf2" "dist/$base.uf2"
+          cp "build/$FIRMWARE.elf" "dist/$base.elf"
+          # the version stored in the .uf2 must be the release's
+          .pico-deps/picotool/picotool info "dist/$base.uf2" | tee info.txt
+          grep -Eq "version: +${VERSION%%-*}$" info.txt || { echo "::error::the .uf2 doesn't say version ${VERSION%%-*}"; exit 1; }
+          ls -l dist
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: firmware-${{ matrix.board }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Publish the release
+    needs: build
+    if: github.ref_type == 'tag' || inputs.tag != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write             # to create the release
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Collect the files
+        uses: actions/download-artifact@v8
+        with:
+          pattern: firmware-*
+          path: dist
+          merge-multiple: true
+
+      - name: Write the checksums and release notes
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          version=${RELEASE_TAG#v}
+          cd dist
+          sha256sum -- *.uf2 *.elf > SHA256SUMS
+          cat SHA256SUMS
+          cd ..
+          # The notes are this version's CHANGES.md section ("## 1.2.3 ..." up to the next "## "),
+          # preferably from the default branch, so wording fixed after tagging still makes it in.
+          section() { awk -v v="${version%%-*}" '/^## /{p = ($2 == v); next} p'; }
+          git fetch --quiet --depth 1 origin "$DEFAULT_BRANCH"
+          git show FETCH_HEAD:CHANGES.md 2> /dev/null | section > changes.txt || true
+          if ! grep -q '[^[:space:]]' changes.txt; then
+            section < CHANGES.md > changes.txt
+          fi
+          if ! grep -q '[^[:space:]]' changes.txt; then
+            echo "::error file=CHANGES.md::no '## ${version%%-*}' section in CHANGES.md"
+            exit 1
+          fi
+          {
+            cat changes.txt
+            echo
+            echo "## Installing"
+            echo
+            echo "Download the file for your board:"
+            echo
+            echo "| Board | File |"
+            echo "|---|---|"
+            echo "| Raspberry Pi Pico 2 W | \`$FIRMWARE-$version-pico2_w.uf2\` |"
+            echo "| Raspberry Pi Pico W | \`$FIRMWARE-$version-pico_w.uf2\` |"
+            echo
+            echo "Hold **BOOTSEL** while plugging the Pico into USB, then copy the file to the **RP2350** (Pico 2 W) or **RPI-RP2** (Pico W) drive that appears. The Pico restarts with the new firmware; its Wi-Fi, MQTT and hostname settings are kept."
+            echo
+            echo "The \`.elf\` files are the same builds with debugging information, for a debug probe. \`SHA256SUMS\` lists the files' checksums (\`sha256sum -c SHA256SUMS --ignore-missing\`)."
+            echo
+            echo "Built with Pico SDK $PICO_SDK_VERSION from commit $(git rev-parse HEAD)."
+          } > notes.md
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${RELEASE_TAG#v}
+          prerelease=""
+          case "$version" in *-*) prerelease="--prerelease" ;; esac
+          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            # published before: replace the files, keep the text as edited on GitHub
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/* --verify-tag $prerelease \
+              --title "$TITLE $version" --notes-file notes.md
+          fi

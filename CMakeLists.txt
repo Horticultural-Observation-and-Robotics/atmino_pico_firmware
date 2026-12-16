@@ -21,7 +21,7 @@ set(PICO_BOARD pico2_w CACHE STRING "Board type")
 include(pico_sdk_import.cmake)
 
 # The firmware's version: printed at boot, stored in the .uf2 (picotool info), see CHANGES.md
-project(atmino VERSION 1.0.0 LANGUAGES C CXX ASM)
+project(atmino VERSION 1.0.1 LANGUAGES C CXX ASM)
 
 # Initialise the Raspberry Pi Pico SDK
 pico_sdk_init()
